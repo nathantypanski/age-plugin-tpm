@@ -26,6 +26,7 @@ type PluginOptions struct {
 	OutputFile string
 	LogFile    string
 	PIN        bool
+	PCRs       []int // Add PCR selection
 }
 
 var example = `
@@ -77,6 +78,7 @@ func GetPin(prompt string) ([]byte, error) {
 	return term.ReadPassword(int(os.Stdin.Fd()))
 }
 
+// Update the RunCli function to handle PCR binding:
 func RunCli(cmd *cobra.Command, tpm transport.TPMCloser, in io.Reader, out io.Writer) error {
 	var pin []byte
 	var err error
@@ -112,7 +114,23 @@ func RunCli(cmd *cobra.Command, tpm transport.TPMCloser, in io.Reader, out io.Wr
 			out = f
 		}
 
-		identity, recipient, err := plugin.CreateIdentity(tpm, pin)
+		// Create PCR selection if specified
+		var pcrs *plugin.PCRSelection
+		if len(pluginOptions.PCRs) > 0 {
+			pcrs = &plugin.PCRSelection{
+				Hash: tpm2.TPMAlgSHA256,
+				PCRs: pluginOptions.PCRs,
+			}
+		}
+
+		// Use CreateIdentityWithPCRs if PCRs are specified
+		var identity *plugin.Identity
+		var recipient *plugin.Recipient
+		if pcrs != nil {
+			identity, recipient, err = plugin.CreateIdentityWithPCRs(tpm, pin, pcrs)
+		} else {
+			identity, recipient, err = plugin.CreateIdentity(tpm, pin)
+		}
 		if err != nil {
 			return err
 		}
@@ -319,6 +337,7 @@ func pluginFlags(cmd *cobra.Command, opts *PluginOptions) {
 	flags.BoolVar(&pluginOptions.Decrypt, "decrypt", false, "wip")
 	flags.BoolVar(&pluginOptions.Encrypt, "encrypt", false, "wip")
 	flags.StringVar(&pluginOptions.AgePlugin, "age-plugin", "", "internal use")
+	flags.IntSliceVar(&pluginOptions.PCRs, "pcr", nil, "PCR indices to bind to (e.g., --pcr 0,1,7)")
 	flags.MarkHidden("decrypt")
 	flags.MarkHidden("encrypt")
 	flags.MarkHidden("age-plugin")

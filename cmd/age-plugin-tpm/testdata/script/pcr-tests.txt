@@ -1,0 +1,32 @@
+# Test PCR binding with age
+
+# Create identity with PCR binding to PCRs 0,1,7
+exec age-plugin-tpm --generate --pcr 0,1,7 -o age-identity-pcr.txt
+stdin age-identity-pcr.txt
+exec age-plugin-tpm -y -o age-recipient-pcr.txt
+
+# Encrypt something
+stdin input.txt
+exec age -R ./age-recipient-pcr.txt -o encrypted-pcr.txt
+
+# Decrypt should work with current PCR state
+stdin encrypted-pcr.txt
+exec age --decrypt -i ./age-identity-pcr.txt -o -
+stdout 'Hello World'
+
+# Test with PIN and PCR
+env AGE_TPM_PIN=1234
+exec age-plugin-tpm --generate --pin --pcr 0,1 -o age-identity-pin-pcr.txt
+stdin age-identity-pin-pcr.txt
+exec age-plugin-tpm -y -o age-recipient-pin-pcr.txt
+
+stdin input.txt
+exec age -R ./age-recipient-pin-pcr.txt -o encrypted-pin-pcr.txt
+
+# Decrypt with PIN
+stdin encrypted-pin-pcr.txt
+exec age --decrypt -i ./age-identity-pin-pcr.txt -o -
+stdout 'Hello World'
+
+-- input.txt --
+Hello World

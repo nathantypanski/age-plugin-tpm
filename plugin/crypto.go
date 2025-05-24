@@ -1,3 +1,4 @@
+// plugin/crypto.go
 package plugin
 
 import (
@@ -93,7 +94,7 @@ func EncryptFileKey(fileKey []byte, pubkey *ecdh.PublicKey) ([]byte, []byte, err
 	return b, MarshalCompressedEC(sessionPubKey), nil
 }
 
-// Decrypts and unwraps a filekey
+// Decrypts and unwraps a filekey with enhanced PCR session support
 func DecryptFileKeyTPM(tpm transport.TPMCloser, identity *Identity, remoteKey, fileKey, pin []byte) ([]byte, error) {
 	// Unmarshal the compressed ECDH session key we got from the stanza
 	x, y, sessionKey, err := UnmarshalCompressedEC(remoteKey)
@@ -116,10 +117,33 @@ func DecryptFileKeyTPM(tpm transport.TPMCloser, identity *Identity, remoteKey, f
 	}
 	defer FlushHandle(tpm, handle.Handle)
 
-	// Add the AuthSession for the handle
-	handle.Auth = tpm2.PasswordAuth(pin)
+	// Set up authentication - either PIN or PCR policy or both
+	var authSessions []tpm2.Session
 
-	// ECDHZGen command for the TPM, turns the sesion key into something we understand.
+	// If we have PCR binding, create a PCR policy session
+	if identity.PCRs != nil && len(identity.PCRs.PCRs) > 0 {
+		pcrSession, err := CreatePCRSession(tpm, identity.PCRs)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create PCR policy session: %v", err)
+		}
+		if pcrSession != nil {
+			authSessions = append(authSessions, pcrSession)
+			defer func() {
+				// Flush the PCR session when done
+				if pcrHandle, ok := pcrSession.(interface{ Handle() tpm2.TPMHandle }); ok {
+					flush := tpm2.FlushContext{FlushHandle: pcrHandle.Handle()}
+					flush.Execute(tpm)
+				}
+			}()
+		}
+	}
+
+	// Set up password auth if we have a PIN
+	if len(pin) > 0 {
+		handle.Auth = tpm2.PasswordAuth(pin)
+	}
+
+	// ECDHZGen command for the TPM, turns the session key into something we understand.
 	ecdh := tpm2.ECDHZGen{
 		KeyHandle: *handle,
 		InPoint: tpm2.New2B(
@@ -130,13 +154,18 @@ func DecryptFileKeyTPM(tpm transport.TPMCloser, identity *Identity, remoteKey, f
 		),
 	}
 
-	// Execute the ECDHZGen command, we also add session encryption.
-	// In this case the session encryption only encrypts the private part going out of the TPM, which is the shared
-	// session key we are using in our kdf.
-	ecdhRsp, err := ecdh.Execute(tpm,
+	// Prepare session options for execution
+	sessionOptions := []tpm2.Session{
 		tpm2.HMAC(tpm2.TPMAlgSHA256, 16,
 			tpm2.AESEncryption(128, tpm2.EncryptOut),
-			tpm2.Salted(srkHandle.Handle, *srkPublic)))
+			tpm2.Salted(srkHandle.Handle, *srkPublic)),
+	}
+
+	// Add PCR policy session if present
+	sessionOptions = append(sessionOptions, authSessions...)
+
+	// Execute the ECDHZGen command with session encryption and PCR policy
+	ecdhRsp, err := ecdh.Execute(tpm, sessionOptions...)
 	if err != nil {
 		return nil, fmt.Errorf("failed ecdhzgen: %v", err)
 	}
